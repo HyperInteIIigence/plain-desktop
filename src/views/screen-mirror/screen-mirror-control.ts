@@ -233,6 +233,8 @@ export class ScreenMirrorControl {
     const coords = this.rects.normalized(e.clientX, e.clientY, this.canvas)
     if (!coords) return
     e.preventDefault()
+    // Pointer prevention suppresses default focus; retain mirror shortcuts.
+    this.overlay.focus({ preventScroll: true })
     // Collapse the virtual pinch before a real finger lands, so the two
     // never merge into a three-finger gesture
     if (this.pinch.active) this.pinch.end(false)
@@ -368,12 +370,15 @@ export class ScreenMirrorControl {
       this.pinch.onWheel(coords.x, coords.y, e.deltaY, e.deltaMode, fresh)
       return
     }
+    // Browser wheel moves content; Accessibility injects a finger swipe,
+    // which must move in the opposite direction. Normalize line/page units.
+    const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? this.overlay.clientHeight : 1
     this.send({
       action: 'SCROLL',
       x: coords.x,
       y: coords.y,
-      deltaX: e.deltaX,
-      deltaY: e.deltaY,
+      deltaX: -e.deltaX * unit,
+      deltaY: -e.deltaY * unit,
     })
   }
 

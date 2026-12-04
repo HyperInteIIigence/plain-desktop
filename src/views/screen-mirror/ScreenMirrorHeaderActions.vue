@@ -30,6 +30,12 @@
         </v-icon-button>
       </div>
 
+      <button v-if="!showLoading" type="button" class="remote-control-toggle" :class="{ active: controlEnabled }" :title="$t('remote_control')" :aria-label="$t('remote_control')" :aria-pressed="controlEnabled" @click="$emit('toggleControl')">
+        <i-material-symbols:touch-app-rounded />
+        <span>{{ $t('remote_control') }}</span>
+        <i-material-symbols:check-rounded v-if="controlEnabled" />
+      </button>
+
       <!-- Navigation (when remote control enabled) -->
       <div v-if="controlEnabled && !showLoading" class="action-group">
         <v-icon-button v-tooltip="$t('nav_back')" @click="$emit('nav', 'BACK')"><i-material-symbols:arrow-back-rounded /></v-icon-button>
@@ -60,10 +66,6 @@
         <div class="dropdown-item" @click="$emit('toggleRecording'); moreMenuVisible = false">
           <i-material-symbols:fiber-manual-record v-if="!recording" /><i-material-symbols:stop-rounded v-else />
           {{ recording ? $t('stop_recording') : $t('start_recording') }}
-        </div>
-        <div class="dropdown-divider" />
-        <div class="dropdown-item" :class="{ active: controlEnabled }" @click="$emit('toggleControl'); moreMenuVisible = false">
-          <i-material-symbols:touch-app-rounded />{{ $t('remote_control') }}<i-material-symbols:check-rounded v-if="controlEnabled" />
         </div>
         <div class="dropdown-divider" />
         <div class="dropdown-item" @click="openKeyboardShortcuts">
@@ -145,6 +147,18 @@ const mirrorShortcuts = [
 .action-group {
   display: flex; align-items: center; gap: 4px; padding-inline-end: 8px;
   border-inline-end: 1px solid color-mix(in srgb, var(--md-sys-color-on-surface) 12%, transparent);
+}
+.remote-control-toggle {
+  display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px;
+  border: 1px solid color-mix(in srgb, var(--md-sys-color-on-surface) 20%, transparent);
+  border-radius: 999px; background: transparent; color: var(--md-sys-color-on-surface);
+  font: inherit; font-size: 0.8rem; cursor: pointer; white-space: nowrap;
+  &:hover { background: color-mix(in srgb, var(--md-sys-color-primary) 10%, transparent); }
+  &:focus-visible { outline: 2px solid var(--md-sys-color-primary); outline-offset: 2px; }
+  &.active { border-color: var(--md-sys-color-primary);
+    background: color-mix(in srgb, var(--md-sys-color-primary) 15%, transparent);
+    color: var(--md-sys-color-primary); }
+  @media (max-width: 760px) { span { display: none; } }
 }
 .btn-icon:disabled {
   pointer-events: none;

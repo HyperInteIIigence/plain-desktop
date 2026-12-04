@@ -14,11 +14,18 @@ import { apply as applyAppearance } from '@/lib/prefs/appearance'
 import { readLocalServer } from '@/lib/api/local-server'
 import { getAllWindows, getCurrentWindow, UserAttentionType } from '@tauri-apps/api/window'
 import { showDesktopNotification } from '@/lib/desktop-notification'
+import { playNotificationSound } from '@/lib/notification-sound'
+import { useMainStore } from '@/stores/main'
+import { useSmsStore } from '@/stores/sms'
+import { storeToRefs } from 'pinia'
 import type { PairingRequest } from '@/lib/pairing-types'
 
 
 export function useAppSocket() {
   const { t } = useI18n()
+  const { notificationVolume } = storeToRefs(useMainStore())
+  const smsStore = useSmsStore()
+  const seenNotificationIds = new Set<string>()
   document.title = 'PlainApp'
 
   const route = useRoute()
@@ -65,6 +72,25 @@ export function useAppSocket() {
     emitter.on('tap_phone', (r: string) => {
       tapPhoneMessage.value = r
     })
+    // Keep phone notifications and SMS counts live outside their open panels.
+    stopSubscriptions.push(graphqlSubscriptions.subscribe('notificationCreated', data => {
+      if (seenNotificationIds.has(data.id)) return
+      seenNotificationIds.add(data.id)
+      if (seenNotificationIds.size > 500) seenNotificationIds.delete(seenNotificationIds.values().next().value!)
+      if (data.silent) return
+      if (notificationVolume.value > 0) playNotificationSound(notificationVolume.value)
+      void showDesktopNotification({
+        title: data.title || data.appName || 'Phone notification',
+        body: data.body,
+        silent: true,
+      }, false).catch(error => console.warn('Desktop notification failed', error))
+    }))
+    stopSubscriptions.push(graphqlSubscriptions.subscribe('smsChanged', () => {
+      void smsStore.fetchCounts(true)
+    }))
+    stopSubscriptions.push(graphqlSubscriptions.onAttached(() => {
+      void smsStore.fetchCounts(true)
+    }))
     // A permission change on the phone resolves whatever "check phone" flow
     // the banner was pointing at (grant permission / toggle access switch).
     stopSubscriptions.push(graphqlSubscriptions.subscribe('accessUpdated', () => {

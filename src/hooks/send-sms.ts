@@ -116,14 +116,15 @@ export function useSendSms(initialNumber: string, initialBody: string) {
         mutateMms({ number: number.value, body: body.value || '', attachmentPaths, requestId: generateRecordId() })
       } catch (e: any) { toast(e.message || t('upload_failed'), 'error') } finally { mmsUploading.value = false }
     } else if (numberOk && bodyOk) {
-      if (selectedSimId.value >= 0 && !sims.value.some((sim) => sim.subscriptionId === selectedSimId.value)) return
+      const chosenSim = sims.value.some(sim => sim.subscriptionId === selectedSimId.value) ? selectedSimId.value : (sims.value[0]?.subscriptionId ?? -1)
+      selectedSimId.value = chosenSim
       const requestId = generateRecordId()
       pendingSmsRequestId = requestId
       loading.value = true
       const outcome = await sendSms({
         number: number.value,
         body: body.value,
-        subscriptionId: selectedSimId.value,
+        subscriptionId: chosenSim,
         requestId,
       })
       if (!outcome.ok) {

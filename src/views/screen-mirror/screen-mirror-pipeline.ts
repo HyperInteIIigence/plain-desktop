@@ -5,7 +5,7 @@ import { isVideoDecodeSupported, isAudioDecodeSupported, webCodecsMissing } from
 import { gqlFetch } from '@/lib/api/gql-client'
 import { screenMirrorVideoCodecGQL, requestScreenMirrorKeyFrameGQL } from '@/lib/api/query'
 import { base64ToArrayBuffer } from '@/lib/strutil'
-import { parseVideoPacket, type VideoPacket } from '@/lib/video-packet'
+import { parseVideoPacket } from '@/lib/video-packet'
 
 export interface ScreenMirrorVideoCodec {
   annexB: string
@@ -43,6 +43,7 @@ export function useScreenMirrorPipeline(
   // the same SPS/PPS.
   let cachedConfig: Uint8Array | null = null
   let decoderNeedsReset = false
+  let decoderFailures = 0
 
   onScopeDispose(() => {
     video.close()
@@ -88,11 +89,19 @@ export function useScreenMirrorPipeline(
       cachedConfig = config
       decoderNeedsReset = false
       video.configure(config)
-      video.setOnError(() => {
+      video.setOnError(error => {
+        decoderFailures++
+        if (decoderFailures >= 2) {
+          console.error('[MirrorPipeline] decoder failed twice; ending recovery loop', error)
+          cleanup()
+          onDisconnected()
+          return
+        }
         decoderNeedsReset = true
+        void requestKeyFrame()
       })
       video.setOnRequestKeyFrame(requestKeyFrame)
-      video.setOnFirstFrameRendered(onFirstFrame)
+      video.setOnFirstFrameRendered(() => { decoderFailures = 0; onFirstFrame() })
       // Don't decode the stale GraphQL keyframe. The encoder's first IDR is
       // produced before VirtualDisplay renders real screen content, so it's
       // a blank (green) frame. Instead, set waitingForIdr so P-frames are
@@ -162,10 +171,8 @@ export function useScreenMirrorPipeline(
     if (sameAsCached) return
     cachedConfig = newConfig
     decoderNeedsReset = false
+    decoderFailures = 0
     video.configure(newConfig)
-    if (codec.keyFrame) {
-      video.decode(makeSyntheticKeyFrame(b64ToBytes(codec.keyFrame)))
-    }
     // Drop any residual P-frames from the old encoder (still in the WebSocket
     // pipeline) until a fresh IDR arrives — they reference the old SPS/PPS and
     // will produce artifacts. Then request a clean IDR that is guaranteed to
@@ -203,24 +210,6 @@ export function useScreenMirrorPipeline(
     enableAudio,
     isAudioEnabled,
     setAudioMuted,
-  }
-}
-
-/**
- * Build a synthetic VideoPacket for a keyframe pulled via GraphQL (not wrapped
- * in the VideoPacket protocol since it travels over HTTP, not WebSocket).
- * frameId=0 and timestamp=0 are safe because the video pipeline's loss
- * detection only fires when lastFrameId > 0, and keyframes bypass the
- * timestamp scheduler.
- */
-function makeSyntheticKeyFrame(data: Uint8Array): VideoPacket {
-  return {
-    frameId: 0,
-    timestamp: 0,
-    isKeyFrame: true,
-    isConfig: false,
-    isAudio: false,
-    data,
   }
 }
 

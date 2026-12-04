@@ -72,7 +72,7 @@ export class ScreenMirrorVideoPipeline {
       console.error('[MirrorCodec] config is not a valid Annex-B H.264 stream (no SPS NAL found)')
       return
     }
-    const key = Array.from(config.slice(0, 16)).map(b => b.toString(16).padStart(2, '0')).join('')
+    const key = Array.from(config).map(b => b.toString(16).padStart(2, '0')).join('')
     if (key === this.lastConfigKey && this.decoder && this.decoder.state === 'configured') {
       return
     }
@@ -98,7 +98,7 @@ export class ScreenMirrorVideoPipeline {
       codec,
       avc: { format: 'annexb' },
       optimizeForLatency: true,
-      hardwareAcceleration: 'prefer-hardware',
+      hardwareAcceleration: 'prefer-software',
     } as VideoDecoderConfig)
     console.log(`[MirrorCodec] configured, state=${this.decoder.state}`)
   }

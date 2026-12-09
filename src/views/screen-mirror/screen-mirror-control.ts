@@ -101,6 +101,7 @@ export class ScreenMirrorControl {
    *  stream (collapsed before DOWN, see onPointerDown). */
   private pinch: PinchSynthesizer
   private readonly carouselMode: () => boolean
+  private readonly endCarousel: () => void
   private lastCarouselWheelAt = 0
 
   private boundPointerDown: (e: PointerEvent) => void
@@ -121,12 +122,14 @@ export class ScreenMirrorControl {
     sendControl: (event: ScreenMirrorControlEvent) => void,
     sendSamples: (samples: TouchSample[]) => void,
     carouselMode: () => boolean,
+    endCarousel: () => void,
   ) {
     this.canvas = canvas
     this.overlay = overlay
     this.sendControlFn = sendControl
     this.sendSamplesFn = sendSamples
     this.carouselMode = carouselMode
+    this.endCarousel = endCarousel
     this.pinch = new PinchSynthesizer(overlay, sendSamples)
     this.boundPointerDown = (e) => this.onPointerDown(e)
     this.boundPointerMove = (e) => this.onPointerMove(e)
@@ -347,6 +350,8 @@ export class ScreenMirrorControl {
     if (p.carousel) {
       if (isTap) {
         this.send({ action: 'TAP', x: end.x, y: end.y })
+        // Selecting a recent app returns to ordinary direct streaming touch.
+        this.endCarousel()
       } else if (Math.hypot(dx, dy) < TAP_MOVE_THRESHOLD_NORM) {
         this.send({ action: 'LONG_PRESS', x: p.downX, y: p.downY, durationMs: Math.max(500, Math.round(elapsed)) })
       } else {
@@ -474,7 +479,7 @@ export function useScreenMirrorControl(
     if (!canvas || !overlayEl) return
     destroyControl()
     overlayEl.addEventListener('keydown', onKeyDown)
-    control = new ScreenMirrorControl(canvas, overlayEl, sendControl, sendSamples, () => carouselMode.value)
+    control = new ScreenMirrorControl(canvas, overlayEl, sendControl, sendSamples, () => carouselMode.value, () => { carouselMode.value = false })
     control.setEnabled(enabled.value)
     control.setupListeners()
   }

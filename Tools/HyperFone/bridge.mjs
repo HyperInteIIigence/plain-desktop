@@ -175,9 +175,21 @@ async function startMode(requested) {
       user:await adb(['shell','settings','get','system','user_rotation'])};
   }
   if (requested==='portrait'||requested==='landscape') {
-    await adb(['shell','cmd','window','user-rotation','lock', requested==='landscape'?'1':'0']);
-  } else {
+    const orientation=requested==='landscape'?'1':'0';
+    // Samsung Android 16 requires the persistent rotation settings as well as
+    // the WindowManager lock. cmd window alone can leave the viewport unchanged.
+    await adb(['shell','cmd','window','user-rotation','lock',orientation]);
+    await adb(['shell','settings','put','system','accelerometer_rotation','0']);
+    await adb(['shell','settings','put','system','user_rotation',orientation]);
+  } else if (requested==='auto') {
+    await adb(['shell','settings','put','system','accelerometer_rotation','1']);
     await adb(['shell','cmd','window','user-rotation','free']);
+  } else {
+    // A separate Android virtual display must not reorient the physical phone.
+    await adb(['shell','settings','put','system','accelerometer_rotation',oldRotation.auto]);
+    await adb(['shell','settings','put','system','user_rotation',oldRotation.user]);
+    if (oldRotation.auto==='1') await adb(['shell','cmd','window','user-rotation','free']);
+    else await adb(['shell','cmd','window','user-rotation','lock',oldRotation.user]);
   }
   await adb(['push',SERVER,'/data/local/tmp/hyperfone-scrcpy-server.jar'],30000);
   // scrcpy's scid is a signed Java int parsed in radix 16; keep it 31-bit.

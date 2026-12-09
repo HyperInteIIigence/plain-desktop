@@ -11,6 +11,9 @@
         <button type="button" :class="{ selected: mode === 'landscape' }" @click="switchMode('landscape')">Landscape</button>
         <button type="button" :class="{ selected: mode === 'virtual' }" @click="switchMode('virtual')">1920 × 1080 desktop</button>
         <button type="button" :class="{ selected: mode === 'auto' }" @click="switchMode('auto')">Auto-rotate</button>
+        <button type="button" :disabled="!streaming" @click="send({ type: 'key', code: 3 })">Home</button>
+        <button type="button" :disabled="!streaming" @click="send({ type: 'key', code: 187 })">Recent apps</button>
+        <button type="button" :disabled="!streaming" @click="send({ type: 'key', code: 4 })">Back</button>
         <button type="button" @click="fullscreen">Fullscreen</button>
         <button type="button" @click="send({ type: 'stop' })">Stop</button>
       </template>
@@ -40,7 +43,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, onUnmounted, nextTick } from 'vue'
+import { ref, onUnmounted } from 'vue'
 import { ScreenMirrorVideoPipeline } from '@/lib/mirror-codec-video'
 import { parseVideoPacket } from '@/lib/video-packet'
 
@@ -59,6 +62,29 @@ const webCodecsSupported = typeof VideoDecoder !== 'undefined'
 let socket: WebSocket | null = null
 let decoder: ScreenMirrorVideoPipeline | null = null
 let activePointer: number | null = null
+let lastTouch: {x: number, y: number} | null = null
+let bridgeReady = false
+let rendered = false
+let requestedMode: Mode | '' = ''
+
+function updateReady() {
+  streaming.value = bridgeReady && rendered
+  if (streaming.value) status.value = 'Streaming · ' + mode.value
+}
+function resetDecoder() {
+  decoder?.close()
+  decoder = null
+  rendered = false
+  streaming.value = false
+}
+function releasePointer() {
+  if (activePointer === null) return
+  const pointer = activePointer
+  activePointer = null
+  if (lastTouch) send({type:'touch',phase:'up',pointer:0,...lastTouch,width:width.value,height:height.value})
+  lastTouch = null
+  if (canvas.value?.hasPointerCapture(pointer)) canvas.value.releasePointerCapture(pointer)
+}
 
 function endpoint() {
   const stored = sessionStorage.getItem('hyperfone_bridge_url')
@@ -73,17 +99,17 @@ function send(message: Record<string, unknown>) {
   socket.send(JSON.stringify(message))
 }
 function cleanup() {
+  releasePointer()
   if (socket) {
     const previous = socket
     socket = null
     previous.onclose = null
     previous.close()
   }
-  decoder?.close()
-  decoder = null
+  resetDecoder()
+  bridgeReady = false
+  requestedMode = ''
   authorized.value = false
-  streaming.value = false
-  activePointer = null
 }
 function connect() {
   if (!webCodecsSupported) { error.value = 'WebCodecs is unavailable'; return }
@@ -99,10 +125,11 @@ function connect() {
   connection.onclose = () => {
     if (socket !== connection) return
     socket = null
-    decoder?.close()
-    decoder = null
+    releasePointer()
+    resetDecoder()
+    bridgeReady = false
+    requestedMode = ''
     authorized.value = false
-    streaming.value = false
     status.value = 'Disconnected'
   }
   connection.onmessage = (event: MessageEvent) => {
@@ -116,42 +143,59 @@ function connect() {
     try { message = JSON.parse(String(event.data)) } catch { return }
     if (message.type === 'status') {
       authorized.value = true
-      streaming.value = message.streaming === true
-      mode.value = message.mode === 'stopped' ? '' : message.mode
-      width.value = message.width || width.value
-      height.value = message.height || height.value
-      status.value = streaming.value ? 'Connected · ' + mode.value : 'Connected · choose a mode'
+      bridgeReady = message.streaming === true
+      if (message.mode !== 'stopped') mode.value = message.mode
+      else if (!requestedMode) mode.value = ''
+      if (message.width > 0 && message.height > 0) {
+        width.value = message.width
+        height.value = message.height
+      }
+      if (!bridgeReady) {
+        releasePointer()
+        streaming.value = false
+      }
+      if (bridgeReady && message.mode === requestedMode) requestedMode = ''
+      status.value = bridgeReady ? 'Receiving · ' + mode.value : requestedMode ? 'Starting ' + requestedMode : 'Connected · choose a mode'
+      updateReady()
     } else if (message.type === 'layout') {
+      releasePointer()
+      bridgeReady = false
+      resetDecoder()
       width.value = message.width
       height.value = message.height
-      decoder?.requestIdr()
     } else if (message.type === 'config' && typeof message.annexB === 'string') {
       if (!decoder) {
         decoder = new ScreenMirrorVideoPipeline()
         if (canvas.value) decoder.attach(canvas.value)
         decoder.setOnFirstFrameRendered(() => {
-          streaming.value = true
-          status.value = 'Streaming · ' + mode.value
+          rendered = true
+          updateReady()
         })
         decoder.setOnError(e => { error.value = 'Video decoder: ' + String(e) })
       }
       const bytes = Uint8Array.from(atob(message.annexB), c => c.charCodeAt(0))
       decoder.configure(bytes)
+      decoder.requestIdr()
     } else if (message.type === 'error') {
+      releasePointer()
+      bridgeReady = false
+      requestedMode = ''
+      resetDecoder()
       error.value = String(message.message || 'HyperFone error')
       status.value = 'Bridge error'
     }
   }
 }
-async function switchMode(next: Mode) {
+function switchMode(next: Mode) {
+  if (requestedMode || (mode.value === next && streaming.value)) return
+  releasePointer()
   error.value = ''
-  streaming.value = false
-  decoder?.close()
-  decoder = null
+  bridgeReady = false
+  resetDecoder()
+  requestedMode = next
   mode.value = next
   status.value = 'Starting ' + next
   send({type:'mode', value: next})
-  await nextTick()
 }
 function coordinates(e: PointerEvent | WheelEvent) {
   const rect = canvas.value?.getBoundingClientRect()
@@ -172,18 +216,21 @@ function pointerDown(e: PointerEvent) {
   canvas.value?.focus({preventScroll:true})
   canvas.value?.setPointerCapture(e.pointerId)
   activePointer = e.pointerId
-  send({type:'touch',phase:'down',pointer:0,...p})
+  lastTouch = p
+  send({type:'touch',phase:'down',pointer:0,...p,width:width.value,height:height.value})
 }
 function pointerMove(e: PointerEvent) {
   if (e.pointerId !== activePointer) return
+  e.preventDefault()
   const p = coordinates(e)
-  if (p) send({type:'touch',phase:'move',pointer:0,...p})
+  if (!p) return
+  lastTouch = p
+  send({type:'touch',phase:'move',pointer:0,...p,width:width.value,height:height.value})
 }
 function pointerUp(e: PointerEvent) {
   if (e.pointerId !== activePointer) return
-  const p = coordinates(e)
-  if (p) send({type:'touch',phase:'up',pointer:0,...p})
-  activePointer = null
+  if (e.type === 'pointerup') lastTouch = coordinates(e) ?? lastTouch
+  releasePointer()
 }
 function wheel(e: WheelEvent) {
   const p = coordinates(e)
@@ -220,8 +267,8 @@ onUnmounted(cleanup)
 .hyperfone-auth label {display:block; margin-bottom:6px}
 .hyperfone-auth input {display:block; width:min(480px,100%); padding:9px; border-radius:6px; border:1px solid var(--md-sys-color-outline)}
 .hyperfone-hint {font-size:.82rem; opacity:.68}
-.hyperfone-stage {background:#090909; flex:1; min-height:0; display:flex; align-items:center; justify-content:center; position:relative; overflow:hidden}
-.hyperfone-canvas {display:block; max-width:100%; max-height:100%; width:auto; height:auto; touch-action:none; outline:none; cursor:crosshair}
+.hyperfone-stage {background:#090909; flex:1; min-height:0; min-width:0; display:flex; align-items:center; justify-content:center; position:relative; overflow:hidden}
+.hyperfone-canvas {display:block; flex:none; user-select:none; max-width:100%; max-height:100%; width:auto; height:auto; touch-action:none; outline:none; cursor:crosshair}
 .hyperfone-placeholder {position:absolute; pointer-events:none; opacity:.6}
 .hyperfone-stage--ready .hyperfone-placeholder {display:none}
 .hyperfone-footer {display:flex; align-items:center; justify-content:space-between; padding:3px 10px; font-size:.8rem; opacity:.75}

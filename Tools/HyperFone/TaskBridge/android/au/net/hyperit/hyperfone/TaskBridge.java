@@ -34,11 +34,21 @@ public final class TaskBridge {
     }
 
     private static Method method(Object target, String name, int arity) {
-        for (Method method : target.getClass().getMethods()) {
+        // Reflect on Android's public AIDL interface, never the private
+        // generated Binder Proxy class (whose visibility varies by OEM).
+        for (Method method : interfaceMethods()) {
             if (method.getName().equals(name) && method.getParameterTypes().length == arity)
                 return method;
         }
         throw new IllegalStateException("Android service method unavailable: " + name + "/" + arity);
+    }
+
+    private static Method[] interfaceMethods() {
+        try {
+            return Class.forName("android.app.IActivityTaskManager").getMethods();
+        } catch (ClassNotFoundException e) {
+            throw new IllegalStateException("Android ActivityTaskManager AIDL unavailable", e);
+        }
     }
 
     private static Object field(Object obj, String name) {
@@ -115,7 +125,7 @@ public final class TaskBridge {
             throw new IllegalArgumentException("Invalid snapshot request");
         // AOSP has used both two- and three-argument forms of getTaskSnapshot.
         Method method = null;
-        for (Method candidate : atm.getClass().getMethods()) {
+        for (Method candidate : interfaceMethods()) {
             if (candidate.getName().equals("getTaskSnapshot")) {
                 int n = candidate.getParameterTypes().length;
                 if (n == 2 || n == 3) { method = candidate; break; }

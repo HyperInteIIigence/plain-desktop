@@ -1,3 +1,48 @@
+## Native Samsung Recents test — supported display class
+
+The separate TaskBridge carousel was **not** the requested fix for Samsung's
+three-line Recent Apps button. That button is owned by Samsung's Quickstep/
+SecondaryLauncher and did not populate its cards on scrcpy's `--new-display`
+virtual display. Direct Binder task-list access succeeded, but did not change
+Samsung's rendering.
+
+**Test candidate:** `native_recents_session.py` creates a *system simulated
+secondary display*, requests system decorations, and mirrors that existing
+display using unmodified scrcpy (`--display-id=N`). This changes the Android
+display class presented to One UI so its native Recents can manage tasks on the
+display, without rewriting/overriding Samsung's launcher.
+
+Launch on MetaVerse through the approved command path:
+
+```bash
+python3 Tools/HyperFone/TaskBridge/native_recents_session.py start
+```
+
+The wrapper stays alive while the scrcpy window is open; normal window close
+restores the original Android overlay setting. To stop from another shell:
+
+```bash
+python3 Tools/HyperFone/TaskBridge/native_recents_session.py stop
+```
+
+This test is **not** the same as starting `task_carousel.py`. The native
+Recent Apps button in the new scrcpy window is what must display actual cards.
+
+**Known tradeoff:** Android's simulated secondary display places a reduced
+overlay preview on the physical phone while active. On some Samsung firmware,
+the overlay may not support multiwindow dragging or may destabilise SystemUI;
+if that occurs, close the mirror and restore the setting. The script refuses
+to replace an already configured overlay, keeps 1920×1080 / 240 DPI, and never
+changes a system app or APK.
+
+**Acceptance:** Samsung's three-line button shows actual task cards in the
+*same* 1920×1080 native scrcpy window and selecting a card restores the
+corresponding task. Display enumeration and the scrcpy window alone do not
+constitute proof.
+
+**Source:** AOSP `OverlayDisplayAdapter` and independent scrcpy projects
+(MyDeX, LocalDex). This remains A16-specific until a physical test verifies it.
+
 # HyperFone Native TaskBridge (A16 / scrcpy 5.0.1)
 
 **Purpose:** Restore a real horizontal Android Recent Apps task carousel when Samsung One UI displays an empty green/blurred Recents screen on a scrcpy-created virtual display.

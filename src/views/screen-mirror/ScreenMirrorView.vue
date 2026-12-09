@@ -1,6 +1,6 @@
 <template>
   <div class="screen-mirror">
-    <Teleport v-if="isActive" to="#header-start-slot" defer>
+    <Teleport v-if="isActive && mirrorSource === 'plain'" to="#header-start-slot" defer>
       <ScreenMirrorHeaderStart
         :mirroring="mirroring"
         :audio-requesting="audioRequesting"
@@ -11,7 +11,7 @@
       />
     </Teleport>
 
-    <Teleport v-if="isActive" to="#header-end-slot" defer>
+    <Teleport v-if="isActive && mirrorSource === 'plain'" to="#header-end-slot" defer>
       <ScreenMirrorHeaderActions
         :mirroring="mirroring"
         :idle="idle"
@@ -40,7 +40,13 @@
       />
     </Teleport>
 
-    <ScreenMirrorContent
+    <nav class="mirror-source-tabs" aria-label="Mirror engine">
+      <button type="button" :class="{ active: mirrorSource === 'plain' }" @click="mirrorSource = 'plain'">PlainApp native</button>
+      <button type="button" :class="{ active: mirrorSource === 'scrcpy' }" @click="mirrorSource = 'scrcpy'">HyperFone · scrcpy (experimental)</button>
+    </nav>
+
+    <ScrcpyMirrorPanel v-if="mirrorSource === 'scrcpy'" />
+    <ScreenMirrorContent v-else
       :show-loading="showLoading"
       :idle="idle"
       :seconds="seconds"
@@ -61,6 +67,7 @@
 <script setup lang="ts">
 import { graphqlSubscriptions } from '@/lib/api/subscription-client'
 import ScreenMirrorContent from './ScreenMirrorContent.vue'
+import ScrcpyMirrorPanel from './ScrcpyMirrorPanel.vue'
 import ScreenMirrorHeaderActions from './ScreenMirrorHeaderActions.vue'
 import ScreenMirrorHeaderStart from './ScreenMirrorHeaderStart.vue'
 import emitter from '@/plugins/eventbus'
@@ -78,6 +85,7 @@ import { ScreenMirrorSocket } from './screen-mirror-socket'
 
 const { app } = storeToRefs(useTempStore())
 const isActive = ref(false)
+const mirrorSource = ref<'plain' | 'scrcpy'>('plain')
 const canvasRef = ref<HTMLCanvasElement>()
 const audioRef = ref<HTMLAudioElement>()
 const controlOverlayRef = ref<HTMLDivElement>()
@@ -141,6 +149,10 @@ const cleanup = () => {
   pipeline.cleanup()
 }
 service.setPipeline(() => socket.connect(), cleanup)
+watch(mirrorSource, (source) => {
+  if (source === 'scrcpy') cleanup()
+  else if (isActive.value) service.fetchState()
+})
 let stopScreenMirrorAudioGranted: (() => void) | undefined
 let stopScreenMirrorState: (() => void) | undefined
 let stopScreenMirrorVideoCodec: (() => void) | undefined
@@ -225,3 +237,9 @@ onDeactivated(() => {
 </script>
 
 <style lang="scss" src="@/styles/screen-mirror.scss"></style>
+
+<style scoped>
+.mirror-source-tabs {display:flex;gap:6px;flex-wrap:wrap;padding:7px 12px;border-bottom:1px solid var(--md-sys-color-outline-variant)}
+.mirror-source-tabs button {font:inherit;border:1px solid var(--md-sys-color-outline);background:transparent;color:inherit;border-radius:7px;padding:6px 11px;cursor:pointer}
+.mirror-source-tabs button.active {background:var(--md-sys-color-primary-container);border-color:var(--md-sys-color-primary)}
+</style>

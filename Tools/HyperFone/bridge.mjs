@@ -29,17 +29,37 @@ async function adb(args, timeout = TIMEOUT) {
   return out.stdout.trim();
 }
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-async function tcpConnect(port) {
+async function tcpConnect(port, expectDummy = false) {
+  // adb forward can accept a local TCP connection before Android's abstract socket
+  // exists. scrcpy's official dummy-byte handshake distinguishes a real session.
   for (let i = 0; i < 30; i++) {
+    let socket;
     try {
-      return await new Promise((resolve, reject) => {
+      socket = await new Promise((resolve, reject) => {
         const s = net.connect({host:'127.0.0.1', port});
         s.once('connect', () => {s.off('error', reject); resolve(s);});
         s.once('error', reject);
       });
-    } catch (error) { if (i === 29) throw error; await sleep(150); }
+      if (expectDummy) {
+        const remainder = await new Promise((resolve, reject) => {
+          const timer = setTimeout(() => {clear(); reject(Error('scrcpy dummy handshake timed out'));}, 750);
+          function clear() {clearTimeout(timer);socket.off('data', onData);socket.off('close', onClose);socket.off('error', onError);}
+          function onData(data) {clear();if (data[0] !== 0) reject(Error('Unexpected scrcpy forward handshake'));else resolve(data.subarray(1));}
+          function onClose() {clear();reject(Error('ADB forward closed before scrcpy server was ready'));}
+          function onError(error) {clear();reject(error);}
+          socket.once('data',onData);socket.once('close',onClose);socket.once('error',onError);
+        });
+        socket.initialVideo = remainder;
+      }
+      return socket;
+    } catch(error) {
+      socket?.destroy();
+      if (i === 29) throw error;
+      await sleep(150);
+    }
   }
 }
+
 function sendWs(socket, value, opcode) {
   if (socket.destroyed || socket.writableLength > 2_000_000) return;
   const payload = Buffer.isBuffer(value) ? value : Buffer.from(JSON.stringify(value));
@@ -165,15 +185,16 @@ async function startMode(requested) {
   await adb(['forward','tcp:'+FORWARD_PORT,'localabstract:scrcpy_'+scid]);
   const args=['-s',DEVICE,'shell','CLASSPATH=/data/local/tmp/hyperfone-scrcpy-server.jar','app_process','/',
     'com.genymobile.scrcpy.Server','5.0.1','scid='+scid,'tunnel_forward=true','audio=false','control=true',
-    'send_device_meta=false','send_dummy_byte=false','max_fps=60','video_bit_rate=8000000'];
+    'send_device_meta=false','send_dummy_byte=true','max_fps=60','video_bit_rate=8000000'];
   if (requested==='virtual') args.push('new_display=1920x1080/200');
   androidServer=spawn(ADB,args,{stdio:['ignore','pipe','pipe']});
   androidServer.stderr.on('data',d=>process.stderr.write('[scrcpy] '+d.toString()));
   androidServer.stdout.on('data',d=>process.stdout.write('[scrcpy] '+d.toString()));
   androidServer.on('error',e=>broadcast({type:'error',message:'scrcpy server: '+e.message}));
   try {
-    video=await tcpConnect(FORWARD_PORT);
+    video=await tcpConnect(FORWARD_PORT,true);
     video.on('data',chunk=>{try {parseVideo(chunk);} catch(e){broadcast({type:'error',message:e.message});video?.destroy();}});
+    if (video.initialVideo?.length) parseVideo(video.initialVideo);
     video.on('close',()=>{video=null;broadcast(currentStatus());});
     control=await tcpConnect(FORWARD_PORT);
     control.on('data',()=>{}); // consume device clipboard/control messages

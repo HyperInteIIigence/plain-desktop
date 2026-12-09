@@ -21,7 +21,7 @@ const ORIGINS = new Set(['https://plain.hyperintelligence.infrastructure', 'http
 for (const origin of (process.env.HYPERFONE_ORIGINS || '').split(',')) if (origin.trim()) ORIGINS.add(origin.trim());
 const clients = new Set();
 let secret, androidServer = null, video = null, control = null, rx = Buffer.alloc(0), codecReady = false;
-let size = {width:1080, height:2340}, config = null, frameId = 0, mode = '', connecting = null, oldRotation = null;
+let size = {width:0, height:0}, config = null, frameId = 0, mode = '', connecting = Promise.resolve(), oldRotation = null;
 const TIMEOUT = 9000;
 
 async function adb(args, timeout = TIMEOUT) {
@@ -49,6 +49,7 @@ async function tcpConnect(port, expectDummy = false) {
           function onError(error) {clear();reject(error);}
           socket.once('data',onData);socket.once('close',onClose);socket.once('error',onError);
         });
+        socket.pause();
         socket.initialVideo = remainder;
       }
       return socket;
@@ -73,7 +74,7 @@ function sendWs(socket, value, opcode) {
 function send(client, msg) {if (client.authorized) sendWs(client.socket, msg);}
 function broadcast(msg) {for(const c of clients) send(c, msg);}
 function broadcastVideo(buf) {for(const c of clients) if (c.authorized) sendWs(c.socket, buf, 2);}
-function currentStatus() {return {type:'status', mode:mode||'stopped', streaming:!!video, width:size.width, height:size.height};}
+function currentStatus() {return {type:'status', mode:mode||'stopped', streaming:!!(video && control && config && size.width && size.height), width:size.width, height:size.height};}
 function parseVideo(chunk) {
   rx = Buffer.concat([rx, chunk]);
   if (rx.length > 12_000_000) throw Error('Video packet buffer exceeded limit');
@@ -90,6 +91,7 @@ function parseVideo(chunk) {
       size = {width:rx.readUInt32BE(4), height:rx.readUInt32BE(8)};
       rx = rx.subarray(12); config = null;
       broadcast({type:'layout',...size});
+      broadcast(currentStatus());
       continue;
     }
     const flags = rx.readBigUInt64BE(0);
@@ -103,6 +105,7 @@ function parseVideo(chunk) {
     if (isConfig) {
       config = Buffer.from(data);
       broadcast({type:'config', annexB:config.toString('base64')});
+      broadcast(currentStatus());
     } else {
       const frame = Buffer.allocUnsafe(14 + data.length);
       frame[0]=0x56; frame[1]=isKeyFrame ? 1 : 0;
@@ -113,10 +116,12 @@ function parseVideo(chunk) {
     }
   }
 }
-function controlWrite(buf) {if (!control || control.destroyed) return false; return control.write(buf);}
-function sendTouch(message) {
+function controlWrite(buf) {if (!control || control.destroyed || !config || !size.width || !size.height) return false; control.write(buf); return true;}
+function sendTouch(client, message) {
   const map = {down:0, up:1, move:2};
-  if (!(message.phase in map) || !Number.isInteger(message.pointer) || message.pointer < 0 || message.pointer > 15) return;
+  if (!Object.hasOwn(map,message.phase) || message.pointer !== 0 || !control || !config || !size.width || !size.height) return;
+  if (message.width !== size.width || message.height !== size.height) return;
+  if (message.phase === 'down' ? client.touch : !client.touch) return;
   const x = Math.round(Math.max(0,Math.min(1,Number(message.x))) * (size.width-1));
   const y = Math.round(Math.max(0,Math.min(1,Number(message.y))) * (size.height-1));
   if (!Number.isFinite(x) || !Number.isFinite(y)) return;
@@ -125,7 +130,11 @@ function sendTouch(message) {
   buf.writeInt32BE(x,10); buf.writeInt32BE(y,14);
   buf.writeUInt16BE(size.width,18); buf.writeUInt16BE(size.height,20);
   buf.writeUInt16BE(message.phase==='up'?0:65535,22);
-  controlWrite(buf);
+  if (controlWrite(buf)) client.touch = message.phase === 'up' ? null : {x:message.x,y:message.y,width:size.width,height:size.height};
+}
+function releaseTouch(client) {
+  if (client.touch) sendTouch(client,{type:'touch',phase:'up',pointer:0,...client.touch});
+  client.touch = null;
 }
 function sendKey(code) {
   if (!Number.isInteger(code) || code < 0 || code > 300) return;
@@ -153,16 +162,30 @@ function sendScroll(message) {
   controlWrite(buf);
 }
 async function restoreRotation() {
-  if (oldRotation) {
-    await adb(['shell','settings','put','system','accelerometer_rotation',oldRotation.auto]).catch(()=>{});
-    await adb(['shell','settings','put','system','user_rotation',oldRotation.user]).catch(()=>{});
-    if (oldRotation.auto === '1') await adb(['shell','cmd','window','user-rotation','free']).catch(()=>{});
-    oldRotation = null;
-  }
+  if (!oldRotation) return;
+  const previous = oldRotation;
+  await adb(['shell','cmd','window','fixed-to-user-rotation',previous.fixed]);
+  await adb(['shell','settings','put','system','accelerometer_rotation',previous.auto]);
+  await adb(['shell','settings','put','system','user_rotation',previous.user]);
+  if (previous.auto === '1') await adb(['shell','cmd','window','user-rotation','free']);
+  else await adb(['shell','cmd','window','user-rotation','lock',previous.user]);
+  oldRotation = null;
+}
+async function waitForRotation(expected) {
+  const deadline = Date.now() + 4500;
+  do {
+    const input = await adb(['shell','dumpsys','input']);
+    const match = input.match(/Viewport INTERNAL:[^\n]*orientation=(\d)/);
+    if (match && Number(match[1]) === expected) return;
+    await sleep(250);
+  } while (Date.now() < deadline);
+  throw Error('A16 did not acknowledge physical display rotation '+expected);
 }
 async function stopServer() {
-  video?.destroy(); control?.destroy();
-  video = null; control = null; codecReady = false; config=null; rx=Buffer.alloc(0); frameId=0;
+  for (const client of clients) releaseTouch(client);
+  const previousVideo = video, previousControl = control;
+  video = null; control = null; codecReady = false; config=null; rx=Buffer.alloc(0); frameId=0; size={width:0,height:0}; mode='';
+  previousVideo?.destroy(); previousControl?.destroy();
   if (androidServer) {androidServer.kill('SIGTERM'); androidServer = null;}
   await adb(['forward','--remove','tcp:'+FORWARD_PORT]).catch(()=>{});
   broadcast(currentStatus());
@@ -170,26 +193,32 @@ async function stopServer() {
 async function startMode(requested) {
   if (!['portrait','landscape','virtual','auto'].includes(requested)) throw Error('Invalid display mode');
   await stopServer();
-  if (!oldRotation) {
-    oldRotation = {auto:await adb(['shell','settings','get','system','accelerometer_rotation']),
-      user:await adb(['shell','settings','get','system','user_rotation'])};
+  if (!oldRotation && requested !== 'virtual') {
+    const previous = {auto:await adb(['shell','settings','get','system','accelerometer_rotation']),
+      user:await adb(['shell','settings','get','system','user_rotation']),
+      fixed:await adb(['shell','cmd','window','fixed-to-user-rotation'])};
+    if (!/^[01]$/.test(previous.auto) || !/^[0-3]$/.test(previous.user) ||
+        !['default','enabled','disabled','enabled_if_no_auto_rotation'].includes(previous.fixed)) {
+      throw Error('Cannot safely capture existing Android rotation policy');
+    }
+    oldRotation = previous;
   }
   if (requested==='portrait'||requested==='landscape') {
     const orientation=requested==='landscape'?'1':'0';
     // Samsung Android 16 requires the persistent rotation settings as well as
     // the WindowManager lock. cmd window alone can leave the viewport unchanged.
-    await adb(['shell','cmd','window','user-rotation','lock',orientation]);
+    await adb(['shell','cmd','window','fixed-to-user-rotation','enabled']);
     await adb(['shell','settings','put','system','accelerometer_rotation','0']);
     await adb(['shell','settings','put','system','user_rotation',orientation]);
+    await adb(['shell','cmd','window','user-rotation','lock',orientation]);
+    await waitForRotation(Number(orientation));
   } else if (requested==='auto') {
+    await adb(['shell','cmd','window','fixed-to-user-rotation','disabled']);
     await adb(['shell','settings','put','system','accelerometer_rotation','1']);
     await adb(['shell','cmd','window','user-rotation','free']);
   } else {
     // A separate Android virtual display must not reorient the physical phone.
-    await adb(['shell','settings','put','system','accelerometer_rotation',oldRotation.auto]);
-    await adb(['shell','settings','put','system','user_rotation',oldRotation.user]);
-    if (oldRotation.auto==='1') await adb(['shell','cmd','window','user-rotation','free']);
-    else await adb(['shell','cmd','window','user-rotation','lock',oldRotation.user]);
+    await restoreRotation();
   }
   await adb(['push',SERVER,'/data/local/tmp/hyperfone-scrcpy-server.jar'],30000);
   // scrcpy's scid is a signed Java int parsed in radix 16; keep it 31-bit.
@@ -204,20 +233,35 @@ async function startMode(requested) {
   androidServer.stdout.on('data',d=>process.stdout.write('[scrcpy] '+d.toString()));
   androidServer.on('error',e=>broadcast({type:'error',message:'scrcpy server: '+e.message}));
   try {
-    video=await tcpConnect(FORWARD_PORT,true);
-    video.on('data',chunk=>{try {parseVideo(chunk);} catch(e){broadcast({type:'error',message:e.message});video?.destroy();}});
-    if (video.initialVideo?.length) parseVideo(video.initialVideo);
-    video.on('close',()=>{video=null;broadcast(currentStatus());});
-    control=await tcpConnect(FORWARD_PORT);
-    control.on('data',()=>{}); // consume device clipboard/control messages
-    control.on('close',()=>{control=null;broadcast(currentStatus());});
+    const stream=await tcpConnect(FORWARD_PORT,true);
+    video=stream;
+    stream.on('data',chunk=>{if(video!==stream)return;try {parseVideo(chunk);} catch(e){broadcast({type:'error',message:e.message});stream.destroy();}});
+    stream.on('error',e=>{if(video===stream)broadcast({type:'error',message:e.message});});
+    stream.on('close',()=>{if(video===stream){video=null;broadcast(currentStatus());}});
+    const controls=await tcpConnect(FORWARD_PORT);
+    control=controls;
+    controls.on('data',()=>{}); // consume device clipboard/control messages
+    controls.on('error',e=>{if(control===controls)broadcast({type:'error',message:e.message});});
+    controls.on('close',()=>{if(control===controls){control=null;broadcast(currentStatus());}});
     mode=requested; broadcast(currentStatus());
+    if (stream.initialVideo?.length) parseVideo(stream.initialVideo);
+    stream.resume();
   } catch(error) {await stopServer();throw error;}
 }
-async function switchMode(next) {
-  if (connecting) await connecting.catch(()=>{});
-  connecting=startMode(next);
-  try {await connecting;} finally {connecting=null;}
+function enqueue(operation) {
+  const request = connecting.then(operation);
+  connecting = request.catch(()=>{});
+  return request;
+}
+function switchMode(next) {
+  return enqueue(async()=>{
+    try {await startMode(next);}
+    catch(error) {
+      await stopServer();
+      await restoreRotation();
+      throw error;
+    }
+  });
 }
 function applyCommand(client, message) {
   if (!client.authorized) {
@@ -230,13 +274,12 @@ function applyCommand(client, message) {
   }
   if (message.type==='mode') {
     switchMode(message.value).catch(e=>send(client,{type:'error',message:e.message}));
-  } else if (message.type==='touch') sendTouch(message);
+  } else if (message.type==='touch') sendTouch(client,message);
   else if (message.type==='key') sendKey(message.code);
   else if (message.type==='text') sendText(message.value);
   else if (message.type==='scroll') sendScroll(message);
   else if (message.type==='stop') {
-    stopServer().then(restoreRotation).catch(e=>send(client,{type:'error',message:e.message}));
-    mode='';
+    enqueue(async()=>{await stopServer();await restoreRotation();}).catch(e=>send(client,{type:'error',message:e.message}));
   }
 }
 function feedWs(client, chunk) {
@@ -277,10 +320,10 @@ async function main() {
     if(typeof key!=='string') return socket.destroy();
     const accept=crypto.createHash('sha1').update(key+'258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
     socket.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: '+accept+'\r\n\r\n');
-    const client={socket,authorized:false,input:Buffer.alloc(0)};clients.add(client);
+    const client={socket,authorized:false,input:Buffer.alloc(0),touch:null};clients.add(client);
     socket.on('data',c=>feedWs(client,c));
-    socket.on('close',()=>clients.delete(client));
-    socket.on('error',()=>clients.delete(client));
+    socket.on('close',()=>{releaseTouch(client);clients.delete(client);});
+    socket.on('error',()=>{releaseTouch(client);clients.delete(client);});
   });
   server.listen(PORT,BIND,()=>console.info('HyperFone scrcpy bridge listening on '+BIND+':'+PORT));
   process.on('SIGTERM',async()=>{await stopServer();await restoreRotation();server.close();process.exit(0);});

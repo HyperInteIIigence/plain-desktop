@@ -13,7 +13,7 @@ import subprocess
 import threading
 from dataclasses import dataclass
 
-from PyQt6.QtCore import QObject, Qt, pyqtSignal
+from PyQt6.QtCore import QObject, Qt, QTimer, pyqtSignal
 from PyQt6.QtGui import QPixmap
 from PyQt6.QtWidgets import (
     QApplication, QFrame, QHBoxLayout, QLabel, QPushButton, QScrollArea,
@@ -267,7 +267,22 @@ class Carousel(QWidget):
                 "--window-width=1600", "--window-height=900",
             ], stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
                start_new_session=True)
-        self.set_status(f"Native landscape starting (PID {proc.pid}); set target display to its reported ID")
+        self.set_status(f"Native landscape starting (PID {proc.pid}); detecting Android display ID…")
+        QTimer.singleShot(4500, self.detect_display)
+
+    def detect_display(self):
+        try:
+            with open(LAUNCH_LOG, encoding="utf-8", errors="replace") as log:
+                content = log.read()
+            ids = re.findall(r"New display: \d+x\d+/\d+ \(id=(\d+)\)", content)
+            if not ids:
+                self.set_status("Native display ID not reported; check scrcpy log")
+                return
+            actual = int(ids[-1])
+            self.display.setValue(actual)
+            self.set_status(f"Native landscape uses Android display {actual}; ready for task activation")
+        except Exception as error:
+            self.set_status(f"Display detection failed: {error}")
 
 
 if __name__ == "__main__":

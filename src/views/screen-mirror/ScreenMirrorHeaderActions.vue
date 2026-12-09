@@ -41,6 +41,13 @@
         <v-icon-button v-tooltip="$t('nav_back')" @click="$emit('nav', 'BACK')"><i-material-symbols:arrow-back-rounded /></v-icon-button>
         <v-icon-button v-tooltip="$t('nav_home')" @click="$emit('nav', 'HOME')"><i-material-symbols:circle-outline /></v-icon-button>
         <v-icon-button v-tooltip="$t('nav_recents')" @click="$emit('nav', 'RECENTS')"><i-material-symbols:crop-square-outline /></v-icon-button>
+        <button type="button" class="carousel-toggle" :class="{ active: carouselMode }"
+          :aria-pressed="carouselMode" title="Carousel gesture mode: one continuous Android swipe"
+          @click="$emit('toggleCarousel')">Carousel</button>
+        <template v-if="carouselMode">
+          <v-icon-button v-tooltip="'Previous app'" @click="$emit('carouselPrev')"><i-material-symbols:chevron-left-rounded /></v-icon-button>
+          <v-icon-button v-tooltip="'Next app'" @click="$emit('carouselNext')"><i-material-symbols:chevron-right-rounded /></v-icon-button>
+        </template>
       </div>
 
       <!-- Recording indicator -->
@@ -98,6 +105,7 @@ const props = defineProps<{
   recording: boolean
   recordingTime: string
   controlEnabled: boolean
+  carouselMode: boolean
   relaunchAppLoading: boolean
   paused: boolean
   isFullscreen: boolean
@@ -120,6 +128,9 @@ const emit = defineEmits<{
   (e: 'toggleFullscreen'): void
   (e: 'toggleMute'): void
   (e: 'nav', action: 'BACK' | 'HOME' | 'RECENTS'): void
+  (e: 'toggleCarousel'): void
+  (e: 'carouselPrev'): void
+  (e: 'carouselNext'): void
 }>()
 
 const moreMenuVisible = ref(false)
@@ -147,6 +158,11 @@ const mirrorShortcuts = [
 .action-group {
   display: flex; align-items: center; gap: 4px; padding-inline-end: 8px;
   border-inline-end: 1px solid color-mix(in srgb, var(--md-sys-color-on-surface) 12%, transparent);
+}
+ .carousel-toggle {
+  font: inherit; font-size: .78rem; color: inherit; border: 1px solid var(--md-sys-color-outline);
+  border-radius: 7px; background: transparent; padding: 5px 8px; cursor: pointer;
+  &.active { color: var(--md-sys-color-primary); border-color: var(--md-sys-color-primary); }
 }
 .remote-control-toggle {
   display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px;

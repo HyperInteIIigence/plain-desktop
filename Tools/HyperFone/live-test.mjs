@@ -63,8 +63,7 @@ async function orientation() {
   return match?Number(match[1]):-1;
 }
 async function main() {
-  const token=(await readFile(tokenFile,'utf8')).trim();
-  if(token.length<32)fail('Missing HyperFone token');
+  // The bridge creates the token on first startup; read it only after its listener is ready.
   const device=(await exec('/usr/bin/adb',['-s',DEVICE,'get-state'],{timeout:7000})).stdout.trim();
   if(device!=='device')fail('A16 is not ADB-authorized');
   console.log('HOST=MetaVerse.hyperit.net.au DEVICE='+DEVICE+' ADB=device');
@@ -72,6 +71,8 @@ async function main() {
   child.stdout.on('data',chunk=>{serverText+=chunk.toString();});
   child.stderr.on('data',chunk=>{serverText+=chunk.toString();});
   await awaitState('bridge listener',()=>serverText.includes('listening on'),4500);
+  const token=(await readFile(tokenFile,'utf8')).trim();
+  if(token.length<32)fail('Missing HyperFone token');
   socket=net.createConnection({host:'127.0.0.1',port:PORT});
   socket.on('data',chunk=>{try{receive(chunk)}catch(e){failed=true;serverText+=' [WS ERROR] '+e.message;}});
   socket.on('error',e=>{failed=true;serverText+=' [SOCKET ERROR] '+e.message;});

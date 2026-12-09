@@ -21,6 +21,7 @@
         :recording="recording"
         :recording-time="recordingTime"
         :control-enabled="controlEnabled"
+        :carousel-mode="recentAppsOpen"
         :relaunch-app-loading="relaunchAppLoading"
         :paused="paused"
         :is-fullscreen="isFullscreen"
@@ -37,6 +38,9 @@
         @toggle-fullscreen="toggleFullscreen"
         @toggle-mute="toggleMute"
         @nav="sendNavAction"
+        @toggle-carousel="recentAppsOpen = !recentAppsOpen"
+        @carousel-prev="sendCarouselSwipe('previous')"
+        @carousel-next="sendCarouselSwipe('next')"
       />
     </Teleport>
 
@@ -85,6 +89,7 @@ import { ScreenMirrorSocket } from './screen-mirror-socket'
 
 const { app } = storeToRefs(useTempStore())
 const isActive = ref(false)
+const recentAppsOpen = ref(false)
 const mirrorSource = ref<'plain' | 'scrcpy'>('plain')
 const canvasRef = ref<HTMLCanvasElement>()
 const audioRef = ref<HTMLAudioElement>()
@@ -143,7 +148,7 @@ const socket = new ScreenMirrorSocket({
   onVideo: pipeline.handleVideo,
   onAudio: pipeline.handleAudio,
 })
-const control = useScreenMirrorControl(canvasRef, service.controlEnabled, payload => socket.sendBytes(payload), payload => socket.sendJson(payload))
+const control = useScreenMirrorControl(canvasRef, service.controlEnabled, payload => socket.sendBytes(payload), payload => socket.sendJson(payload), recentAppsOpen)
 const cleanup = () => {
   socket.disconnect()
   pipeline.cleanup()
@@ -161,6 +166,7 @@ let stopSubscriptionAttached: (() => void) | undefined
 onUnmounted(() => {
   cleanup()
   service.deactivate()
+  recentAppsOpen.value = false
 })
 
 const showLoading = computed(() => service.showLoading.value || service.state.value === 'connecting')
@@ -180,7 +186,21 @@ const setControlOverlayRef = (el: Element | ComponentPublicInstance | null) => {
 }
 
 const sendNavAction = (action: Extract<ScreenMirrorControlAction, 'BACK' | 'HOME' | 'RECENTS' | 'LOCK_SCREEN'>) => {
+  if (action === 'RECENTS') recentAppsOpen.value = !recentAppsOpen.value
+  else recentAppsOpen.value = false
   control.sendControl({ action })
+}
+const sendCarouselSwipe = (direction: 'previous' | 'next') => {
+  if (!controlEnabled.value) return
+  const left = direction === 'next'
+  control.sendControl({
+    action: 'SWIPE',
+    x: left ? 0.78 : 0.22,
+    y: 0.5,
+    endX: left ? 0.22 : 0.78,
+    endY: 0.5,
+    durationMs: 235,
+  })
 }
 
 const stopService = () => {
@@ -206,6 +226,9 @@ const toggleMute = async () => {
   }
 }
 
+watch(controlEnabled, enabled => {
+  if (!enabled) recentAppsOpen.value = false
+})
 watch(controlOverlayRef, (el) => {
   control.removeListeners()
   control.attachOverlay(el)
@@ -233,6 +256,7 @@ onDeactivated(() => {
   media.detachFullscreenListener()
   cleanup()
   service.deactivate()
+  recentAppsOpen.value = false
 })
 </script>
 

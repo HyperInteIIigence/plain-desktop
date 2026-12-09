@@ -88,6 +88,7 @@ function parseVideo(chunk) {
     }
     if (rx.length < 12) return;
     if (rx[0] & 0x80) {
+      for (const client of clients) releaseTouch(client);
       size = {width:rx.readUInt32BE(4), height:rx.readUInt32BE(8)};
       rx = rx.subarray(12); config = null;
       broadcast({type:'layout',...size});
@@ -121,7 +122,7 @@ function sendTouch(client, message) {
   const map = {down:0, up:1, move:2};
   if (!Object.hasOwn(map,message.phase) || message.pointer !== 0 || !control || !config || !size.width || !size.height) return;
   if (message.width !== size.width || message.height !== size.height) return;
-  if (message.phase === 'down' ? client.touch : !client.touch) return;
+  if (message.phase === 'down' ? client.touch || [...clients].some(other=>other!==client && other.touch) : !client.touch) return;
   const x = Math.round(Math.max(0,Math.min(1,Number(message.x))) * (size.width-1));
   const y = Math.round(Math.max(0,Math.min(1,Number(message.y))) * (size.height-1));
   if (!Number.isFinite(x) || !Number.isFinite(y)) return;
@@ -254,6 +255,7 @@ function enqueue(operation) {
   return request;
 }
 function switchMode(next) {
+  if (!['portrait','landscape','virtual','auto'].includes(next)) return Promise.reject(Error('Invalid display mode'));
   return enqueue(async()=>{
     try {await startMode(next);}
     catch(error) {

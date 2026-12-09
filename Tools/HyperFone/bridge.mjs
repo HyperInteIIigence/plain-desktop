@@ -160,7 +160,8 @@ async function startMode(requested) {
     await adb(['shell','cmd','window','user-rotation','free']);
   }
   await adb(['push',SERVER,'/data/local/tmp/hyperfone-scrcpy-server.jar'],30000);
-  const scid=crypto.randomBytes(4).readUInt32BE(0).toString(16).padStart(8,'0');
+  // scrcpy's scid is a signed Java int parsed in radix 16; keep it 31-bit.
+  const scid=(crypto.randomBytes(4).readUInt32BE(0) & 0x7fffffff).toString(16).padStart(8,'0');
   await adb(['forward','tcp:'+FORWARD_PORT,'localabstract:scrcpy_'+scid]);
   const args=['-s',DEVICE,'shell','CLASSPATH=/data/local/tmp/hyperfone-scrcpy-server.jar','app_process','/',
     'com.genymobile.scrcpy.Server','5.0.1','scid='+scid,'tunnel_forward=true','audio=false','control=true',

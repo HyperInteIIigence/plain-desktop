@@ -1,6 +1,6 @@
 <template>
   <div class="screen-mirror">
-    <Teleport v-if="isActive" to="#header-start-slot" defer>
+    <Teleport v-if="isActive && mirrorSource === 'plain'" to="#header-start-slot" defer>
       <ScreenMirrorHeaderStart
         :mirroring="mirroring"
         :audio-requesting="audioRequesting"
@@ -11,7 +11,7 @@
       />
     </Teleport>
 
-    <Teleport v-if="isActive" to="#header-end-slot" defer>
+    <Teleport v-if="isActive && mirrorSource === 'plain'" to="#header-end-slot" defer>
       <ScreenMirrorHeaderActions
         :mirroring="mirroring"
         :idle="idle"
@@ -21,6 +21,7 @@
         :recording="recording"
         :recording-time="recordingTime"
         :control-enabled="controlEnabled"
+        :carousel-mode="recentAppsOpen"
         :relaunch-app-loading="relaunchAppLoading"
         :paused="paused"
         :is-fullscreen="isFullscreen"
@@ -37,10 +38,19 @@
         @toggle-fullscreen="toggleFullscreen"
         @toggle-mute="toggleMute"
         @nav="sendNavAction"
+        @toggle-carousel="recentAppsOpen = !recentAppsOpen"
+        @carousel-prev="sendCarouselSwipe('previous')"
+        @carousel-next="sendCarouselSwipe('next')"
       />
     </Teleport>
 
-    <ScreenMirrorContent
+    <nav class="mirror-source-tabs" aria-label="Mirror engine">
+      <button type="button" :class="{ active: mirrorSource === 'plain' }" @click="mirrorSource = 'plain'">PlainApp native</button>
+      <button type="button" :class="{ active: mirrorSource === 'scrcpy' }" @click="mirrorSource = 'scrcpy'">HyperFone · scrcpy (experimental)</button>
+    </nav>
+
+    <ScrcpyMirrorPanel v-if="mirrorSource === 'scrcpy'" />
+    <ScreenMirrorContent v-else
       :show-loading="showLoading"
       :idle="idle"
       :seconds="seconds"
@@ -61,6 +71,7 @@
 <script setup lang="ts">
 import { graphqlSubscriptions } from '@/lib/api/subscription-client'
 import ScreenMirrorContent from './ScreenMirrorContent.vue'
+import ScrcpyMirrorPanel from './ScrcpyMirrorPanel.vue'
 import ScreenMirrorHeaderActions from './ScreenMirrorHeaderActions.vue'
 import ScreenMirrorHeaderStart from './ScreenMirrorHeaderStart.vue'
 import emitter from '@/plugins/eventbus'
@@ -78,6 +89,8 @@ import { ScreenMirrorSocket } from './screen-mirror-socket'
 
 const { app } = storeToRefs(useTempStore())
 const isActive = ref(false)
+const recentAppsOpen = ref(false)
+const mirrorSource = ref<'plain' | 'scrcpy'>('plain')
 const canvasRef = ref<HTMLCanvasElement>()
 const audioRef = ref<HTMLAudioElement>()
 const controlOverlayRef = ref<HTMLDivElement>()
@@ -135,12 +148,16 @@ const socket = new ScreenMirrorSocket({
   onVideo: pipeline.handleVideo,
   onAudio: pipeline.handleAudio,
 })
-const control = useScreenMirrorControl(canvasRef, service.controlEnabled, payload => socket.sendBytes(payload), payload => socket.sendJson(payload))
+const control = useScreenMirrorControl(canvasRef, service.controlEnabled, payload => socket.sendBytes(payload), payload => socket.sendJson(payload), recentAppsOpen)
 const cleanup = () => {
   socket.disconnect()
   pipeline.cleanup()
 }
 service.setPipeline(() => socket.connect(), cleanup)
+watch(mirrorSource, (source) => {
+  if (source === 'scrcpy') cleanup()
+  else if (isActive.value) service.fetchState()
+})
 let stopScreenMirrorAudioGranted: (() => void) | undefined
 let stopScreenMirrorState: (() => void) | undefined
 let stopScreenMirrorVideoCodec: (() => void) | undefined
@@ -149,6 +166,7 @@ let stopSubscriptionAttached: (() => void) | undefined
 onUnmounted(() => {
   cleanup()
   service.deactivate()
+  recentAppsOpen.value = false
 })
 
 const showLoading = computed(() => service.showLoading.value || service.state.value === 'connecting')
@@ -168,7 +186,21 @@ const setControlOverlayRef = (el: Element | ComponentPublicInstance | null) => {
 }
 
 const sendNavAction = (action: Extract<ScreenMirrorControlAction, 'BACK' | 'HOME' | 'RECENTS' | 'LOCK_SCREEN'>) => {
+  if (action === 'RECENTS') recentAppsOpen.value = !recentAppsOpen.value
+  else recentAppsOpen.value = false
   control.sendControl({ action })
+}
+const sendCarouselSwipe = (direction: 'previous' | 'next') => {
+  if (!controlEnabled.value) return
+  const left = direction === 'next'
+  control.sendControl({
+    action: 'SWIPE',
+    x: left ? 0.78 : 0.22,
+    y: 0.5,
+    endX: left ? 0.22 : 0.78,
+    endY: 0.5,
+    durationMs: 235,
+  })
 }
 
 const stopService = () => {
@@ -194,6 +226,9 @@ const toggleMute = async () => {
   }
 }
 
+watch(controlEnabled, enabled => {
+  if (!enabled) recentAppsOpen.value = false
+})
 watch(controlOverlayRef, (el) => {
   control.removeListeners()
   control.attachOverlay(el)
@@ -221,7 +256,14 @@ onDeactivated(() => {
   media.detachFullscreenListener()
   cleanup()
   service.deactivate()
+  recentAppsOpen.value = false
 })
 </script>
 
 <style lang="scss" src="@/styles/screen-mirror.scss"></style>
+
+<style scoped>
+.mirror-source-tabs {display:flex;gap:6px;flex-wrap:wrap;padding:7px 12px;border-bottom:1px solid var(--md-sys-color-outline-variant)}
+.mirror-source-tabs button {font:inherit;border:1px solid var(--md-sys-color-outline);background:transparent;color:inherit;border-radius:7px;padding:6px 11px;cursor:pointer}
+.mirror-source-tabs button.active {background:var(--md-sys-color-primary-container);border-color:var(--md-sys-color-primary)}
+</style>

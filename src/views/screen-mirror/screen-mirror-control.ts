@@ -77,6 +77,8 @@ interface ActivePointer {
   lastY: number
   movedBeyondTap: boolean
   dot: HTMLDivElement
+  carousel: boolean
+  pathPoints: TouchPoint[]
 }
 
 /**
@@ -98,6 +100,9 @@ export class ScreenMirrorControl {
   /** Synthesized two-finger pinch; mutually exclusive with the real pointer
    *  stream (collapsed before DOWN, see onPointerDown). */
   private pinch: PinchSynthesizer
+  private readonly carouselMode: () => boolean
+  private readonly endCarousel: () => void
+  private lastCarouselWheelAt = 0
 
   private boundPointerDown: (e: PointerEvent) => void
   private boundPointerMove: (e: PointerEvent) => void
@@ -116,11 +121,15 @@ export class ScreenMirrorControl {
     overlay: HTMLElement,
     sendControl: (event: ScreenMirrorControlEvent) => void,
     sendSamples: (samples: TouchSample[]) => void,
+    carouselMode: () => boolean,
+    endCarousel: () => void,
   ) {
     this.canvas = canvas
     this.overlay = overlay
     this.sendControlFn = sendControl
     this.sendSamplesFn = sendSamples
+    this.carouselMode = carouselMode
+    this.endCarousel = endCarousel
     this.pinch = new PinchSynthesizer(overlay, sendSamples)
     this.boundPointerDown = (e) => this.onPointerDown(e)
     this.boundPointerMove = (e) => this.onPointerMove(e)
@@ -148,7 +157,7 @@ export class ScreenMirrorControl {
   /** Cancel all in-flight gestures (control disabled / surface destroyed). */
   private cancelActivePointers() {
     for (const p of [...this.pointers.values()]) {
-      this.sendSamplesFn([
+      if (!p.carousel) this.sendSamplesFn([
         { action: TOUCH_ACTION_CANCEL, pointerId: p.pointerId, x: p.lastX, y: p.lastY, dtMs: 0 },
       ])
       this.removePointer(p, false)
@@ -207,7 +216,7 @@ export class ScreenMirrorControl {
   /** Release a pointer whose pointerup was lost — otherwise the phone keeps
    *  holding the finger down and a quick tap turns into a long-press there. */
   private releaseStalePointer(p: ActivePointer) {
-    this.sendSamplesFn([
+    if (!p.carousel) this.sendSamplesFn([
       { action: TOUCH_ACTION_UP, pointerId: p.pointerId, x: p.lastX, y: p.lastY, dtMs: 0 },
     ])
     this.removePointer(p, false)
@@ -255,10 +264,15 @@ export class ScreenMirrorControl {
       lastY: coords.y,
       movedBeyondTap: false,
       dot: createTouchIndicator(this.overlay),
+      carousel: this.carouselMode(),
+      pathPoints: [{ x: coords.x, y: coords.y, tMs: 0 }],
     }
     this.pointers.set(e.pointerId, p)
     // Contact is injected immediately — no tap/drag classification delay
-    this.sendSamplesFn([
+    // Samsung One UI's Recents carousel requires a single continuous stroke.
+    // The Android accessibility injector's streamed strokes are replaced at
+    // every batch, so defer this gesture and send the entire path on release.
+    if (!p.carousel) this.sendSamplesFn([
       { action: TOUCH_ACTION_DOWN, pointerId: e.pointerId, x: coords.x, y: coords.y, dtMs: 0 },
     ])
     const pos = this.rects.local(e.clientX, e.clientY)
@@ -279,13 +293,21 @@ export class ScreenMirrorControl {
       if (!coords) continue
       p.lastX = coords.x
       p.lastY = coords.y
-      samples.push({
-        action: TOUCH_ACTION_MOVE,
-        pointerId: p.pointerId,
-        x: coords.x,
-        y: coords.y,
-        dtMs: this.sampleDt(p, ev.timeStamp),
-      })
+      if (p.carousel) {
+        const last = p.pathPoints[p.pathPoints.length - 1]
+        if (p.pathPoints.length < 96 &&
+          (Math.hypot(coords.x - last.x, coords.y - last.y) >= 0.003 || ev.timeStamp - p.downTime - last.tMs >= 35)) {
+          p.pathPoints.push({ x: coords.x, y: coords.y, tMs: Math.max(0, Math.round(ev.timeStamp - p.downTime)) })
+        }
+      } else {
+        samples.push({
+          action: TOUCH_ACTION_MOVE,
+          pointerId: p.pointerId,
+          x: coords.x,
+          y: coords.y,
+          dtMs: this.sampleDt(p, ev.timeStamp),
+        })
+      }
       if (!p.movedBeyondTap) {
         const dx = coords.x - p.downX
         const dy = coords.y - p.downY
@@ -310,7 +332,7 @@ export class ScreenMirrorControl {
     const coords = this.rects.normalized(e.clientX, e.clientY, this.canvas)
     const end = coords ?? { x: p.lastX, y: p.lastY }
     // A tap is a natural short down+up on the phone — nothing to classify
-    this.sendSamplesFn([
+    if (!p.carousel) this.sendSamplesFn([
       {
         action: TOUCH_ACTION_UP,
         pointerId: p.pointerId,
@@ -325,6 +347,20 @@ export class ScreenMirrorControl {
     const isTap =
       !p.movedBeyondTap && elapsed < TAP_MAX_MS &&
       Math.sqrt(dx * dx + dy * dy) < TAP_MOVE_THRESHOLD_NORM
+    if (p.carousel) {
+      if (isTap) {
+        this.send({ action: 'TAP', x: end.x, y: end.y })
+        // Selecting a recent app returns to ordinary direct streaming touch.
+        this.endCarousel()
+      } else if (Math.hypot(dx, dy) < TAP_MOVE_THRESHOLD_NORM) {
+        this.send({ action: 'LONG_PRESS', x: p.downX, y: p.downY, durationMs: Math.max(500, Math.round(elapsed)) })
+      } else {
+        // The single TOUCH path preserves the entire swipe as one Android
+        // dispatchGesture, essential for horizontal and dismiss-card drags.
+        p.pathPoints.push({ x: end.x, y: end.y, tMs: Math.max(50, Math.round(elapsed)) })
+        this.send({ action: 'TOUCH', pathPoints: p.pathPoints })
+      }
+    }
     p.dot.classList.remove('touch-indicator--dragging', 'touch-indicator--long-press')
     this.removePointer(p, isTap)
   }
@@ -334,7 +370,7 @@ export class ScreenMirrorControl {
     if (!p) return
     const coords = this.rects.normalized(e.clientX, e.clientY, this.canvas)
     const end = coords ?? { x: p.lastX, y: p.lastY }
-    this.sendSamplesFn([
+    if (!p.carousel) this.sendSamplesFn([
       {
         action: TOUCH_ACTION_CANCEL,
         pointerId: p.pointerId,
@@ -370,6 +406,18 @@ export class ScreenMirrorControl {
       this.pinch.onWheel(coords.x, coords.y, e.deltaY, e.deltaMode, fresh)
       return
     }
+    if (this.carouselMode()) {
+      // Normal wheel/trackpad scroll advances the Samsung Recents carousel.
+      const now = performance.now()
+      if (now - this.lastCarouselWheelAt < 360) return
+      this.lastCarouselWheelAt = now
+      const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY
+      if (delta === 0) return
+      const towardLeft = delta > 0
+      this.send({ action: 'SWIPE', x: towardLeft ? 0.78 : 0.22, y: 0.5,
+        endX: towardLeft ? 0.22 : 0.78, endY: 0.5, durationMs: 235 })
+      return
+    }
     // Browser wheel moves content; Accessibility injects a finger swipe,
     // which must move in the opposite direction. Normalize line/page units.
     const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? this.overlay.clientHeight : 1
@@ -398,6 +446,7 @@ export function useScreenMirrorControl(
   enabled: Ref<boolean>,
   sendBytes: (payload: Uint8Array) => boolean,
   sendJson: (payload: unknown) => boolean,
+  carouselMode: Ref<boolean>,
 ) {
   let control: ScreenMirrorControl | null = null
   let overlayEl: HTMLElement | null = null
@@ -430,7 +479,7 @@ export function useScreenMirrorControl(
     if (!canvas || !overlayEl) return
     destroyControl()
     overlayEl.addEventListener('keydown', onKeyDown)
-    control = new ScreenMirrorControl(canvas, overlayEl, sendControl, sendSamples)
+    control = new ScreenMirrorControl(canvas, overlayEl, sendControl, sendSamples, () => carouselMode.value, () => { carouselMode.value = false })
     control.setEnabled(enabled.value)
     control.setupListeners()
   }

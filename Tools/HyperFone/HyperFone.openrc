@@ -1,0 +1,15 @@
+#!/sbin/openrc-run
+# HyperFone — PlainApp's private scrcpy protocol bridge.
+description="HyperFone - private Android scrcpy bridge for PlainApp"
+command="/usr/bin/node"
+command_args="/home/god/Projects/PlainApp-HyperFone-scrcpy-20261209/Tools/HyperFone/bridge.mjs"
+command_user="god:god"
+command_background="yes"
+pidfile="/run/HyperFone.pid"
+output_log="/home/god/.cache/HyperFone-openrc.log"
+error_log="/home/god/.cache/HyperFone-openrc.err"
+retry="TERM/10/KILL/5"
+depend() {
+    need localmount
+    use net
+}
